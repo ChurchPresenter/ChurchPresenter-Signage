@@ -15,6 +15,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.churchpresenter.signage.core.PlayerMessage
 import org.churchpresenter.signage.core.ServerMessage
@@ -26,6 +28,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Keeps one WebSocket open to ChurchPresenter whenever it is reachable, and gives up gracefully when
  * it is not — the player plays on regardless. Retries back off from 2 s to [MAX_BACKOFF_MS], and a
  * [nudged] ChurchPresenter is tried at once.
+ *
+ * That one is the lead: the screen's content comes from it. Others that know the screen (computers
+ * sharing its signage folder) are connected beside it, to control it too ([Followers]); when the
+ * lead goes, all are let go and the next one reached leads.
  */
 class ServerConnection(
     private val client: HttpClient,
@@ -42,6 +48,11 @@ class ServerConnection(
     /** Knocks that arrived while connected; only an unpaired player waiting elsewhere acts on one. */
     private val invites = Channel<Unit>(Channel.CONFLATED)
 
+    /** One message is acted on at a time, whichever ChurchPresenter sent it. */
+    private val handling = Mutex()
+
+    private val followers = Followers(client, locator, session, handling, ::awaitKnock)
+
     /**
      * This screen's owner knocked from [address], or, while unpaired, a ChurchPresenter asked this
      * player to come and pair there: the next attempt starts now, there first. A paired player that is
@@ -52,6 +63,12 @@ class ServerConnection(
         nudgedAddress = address
         wake.trySend(Unit)
         invites.trySend(Unit)
+    }
+
+    /** The address a knock came from, waiting up to [withinMs] for one; null when none came. */
+    private suspend fun awaitKnock(withinMs: Long): String? {
+        withTimeoutOrNull(withinMs) { wake.receive() }
+        return nudgedAddress?.also { nudgedAddress = null }
     }
 
     /** Returns once a knock asks this unpaired player to go somewhere other than [current]. */
@@ -138,6 +155,7 @@ class ServerConnection(
         // A knock from before this connection was for the attempt that led here.
         invites.tryReceive()
         val switched = AtomicBoolean(false)
+        val released = AtomicBoolean(false)
         try {
             client.webSocket(urlString = "ws://$address/api/signage/ws", request = { token?.let(::bearerAuth) }) {
                 store.saveIdentity(store.identity().copy(lastAddress = address))
@@ -154,6 +172,15 @@ class ServerConnection(
                 val forwarder = launch {
                     for (message in session.outgoing) {
                         send(Frame.Text(SignageJson.encodeToString(PlayerMessage.serializer(), message)))
+                        followers.relay(message)
+                    }
+                }
+                val others = token?.let {
+                    launch {
+                        followers.run(address, it) {
+                            released.set(true)
+                            close(CloseReason(CloseReason.Codes.NORMAL, "released"))
+                        }
                     }
                 }
                 val switcher = if (token == null) {
@@ -168,16 +195,17 @@ class ServerConnection(
                 }
                 for (frame in incoming) {
                     val message = (frame as? Frame.Text)?.let(::decode)
-                    if (message != null) next = session.handle(message)
+                    if (message != null) next = handling.withLock { session.handle(message, address) }
                     if (next != SessionNext.STAY) break
                 }
                 next = when {
-                    switched.get() -> SessionNext.RECONNECT
+                    switched.get() || released.get() -> SessionNext.RECONNECT
                     next == SessionNext.STAY && closeReason.await()?.code == TRY_AGAIN_LATER -> SessionNext.DECLINED
                     else -> next
                 }
                 switcher?.cancel()
                 reporter.cancel()
+                others?.cancel()
                 forwarder.cancel()
             }
         } catch (e: WebSocketException) {
