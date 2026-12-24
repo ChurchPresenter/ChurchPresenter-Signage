@@ -70,7 +70,7 @@ fun main(args: Array<String>) {
         platform = platform,
         fetch = { path, consume ->
             val token = store.identity().token ?: throw IOException("not paired")
-            val at = address ?: throw IOException("not connected")
+            val at = session.updateSource ?: address ?: throw IOException("not connected")
             HttpContentSource(client, "http://$at", token).download(path, consume)
         },
         report = { session.outgoing.trySend(it) },

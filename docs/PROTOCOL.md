@@ -29,6 +29,7 @@ All answer `403 "dev mode only"` when dev mode is off. All but the WebSocket's p
 | Route | What |
 |---|---|
 | `GET /api/signage/ws` (WebSocket) | The control channel, below |
+| `GET /api/signage/instance` | Which ChurchPresenter this is, as plain text: a random id it keeps while signage runs. See "Several ChurchPresenters" |
 | `GET /api/signage/manifest` | This player's `Manifest`; its version in the `ETag` header |
 | `GET /api/signage/files/{sha256}` | A file by hash; `404` for one not in this player's manifest |
 | `GET /api/signage/agent/{platform}` | The agent build ChurchPresenter offers for `linux_arm64`, `linux_x64` or `windows_x64`, as downloaded from the release. `android_tv` players update through their app store and have none |
@@ -81,6 +82,15 @@ repo secret `SIGNAGE_SIGNING_KEY`. Both ChurchPresenter and the player carry the
   its platform and speaks its protocol, and that the download hashes to the index's entry. Then it
   unpacks it beside the running version, switches, and restarts; a version that does not become
   healthy within three starts is rolled back, and the player says so with `update_progress`.
+
+## Several ChurchPresenters
+Computers that share a signage folder know the same screens by the same tokens. A paired player
+keeps one **lead** connection, and connects beside it to every other ChurchPresenter that answers
+`/api/signage/instance` with its token and another id, found by mDNS (looked for every minute) or by
+its knock. From those others it takes commands and tells them its status, previews, web test results
+and update progress; it ignores their `manifest_changed`, and fetches content from the lead alone. An
+update is downloaded from whichever offered it. When the lead's connection ends the player drops the
+others and picks a lead again. A ChurchPresenter without the route is used alone, as before.
 
 ## Pairing and holds
 An unpaired player looks for a ChurchPresenter first at an address given at install, then at every one

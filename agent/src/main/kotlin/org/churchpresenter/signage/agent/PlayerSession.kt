@@ -115,7 +115,15 @@ class PlayerSession(
         }
     }
 
-    suspend fun handle(message: ServerMessage): SessionNext = when (message) {
+    /**
+     * The `host:port` of the ChurchPresenter that last offered an update, which is where the build is
+     * fetched from: only it is sure to have it.
+     */
+    @Volatile
+    var updateSource: String? = null
+        private set
+
+    suspend fun handle(message: ServerMessage, from: String? = null): SessionNext = when (message) {
         is ServerMessage.Unsupported -> {
             Log.warn("ChurchPresenter speaks protocol ${message.serverProtocol}; this agent speaks $PROTOCOL_VERSION")
             engine.setMessage(UNSUPPORTED_MESSAGE)
@@ -193,6 +201,7 @@ class PlayerSession(
             SessionNext.STAY
         }
         is ServerMessage.UpdateAvailable -> {
+            updateSource = from
             val run = updater
             if (run == null || background == null) {
                 Log.info("Agent ${message.agentVersion} is available; this player does not update itself")
