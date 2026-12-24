@@ -85,6 +85,8 @@ jobs:
             platform: windows-x64
             suffix: WINDOWS-x64
     runs-on: ${{ matrix.os }}
+    # A few minutes normally; a hung test must not hold the release for GitHub's six hours.
+    timeout-minutes: 15
     defaults:
       run:
         shell: bash
@@ -130,6 +132,8 @@ jobs:
             ready="Signage agent ${VERSION#v}"
           else
             launcher=churchpresenter-signage/bin/churchpresenter-signage
+            # The runner's package list can be older than the mirror, which then answers 404.
+            sudo apt-get update -q
             sudo apt-get install -y -q --no-install-recommends mpv
             ready="mpv started"
           fi
