@@ -70,6 +70,8 @@ dependencies {
     testImplementation(libs.kotlin.test)
     testImplementation(libs.ktor.server.cio)
     testImplementation(libs.ktor.server.websockets)
+    testImplementation(libs.ktor.server.netty)
+    testImplementation(libs.ktor.network.tls.certificates)
     testImplementation(libs.kotlinx.coroutines.test)
     detektPlugins(libs.detekt.formatting)
 }

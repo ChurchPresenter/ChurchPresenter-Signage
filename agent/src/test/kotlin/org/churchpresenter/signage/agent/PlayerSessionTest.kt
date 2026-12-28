@@ -139,7 +139,7 @@ class PlayerSessionTest {
 
     @Test
     fun aRevokedTokenReleasesToo() {
-        session.onUnauthorized()
+        session.release()
         assertFalse(store.identity().isPaired)
     }
 
@@ -314,9 +314,36 @@ class PlayerSessionTest {
 
     @Test
     fun anUnsupportedOrRejectedServerWaitsLong() = runTest {
+        store.saveIdentity(store.identity().released())
         assertEquals(SessionNext.WAIT_LONG, session.handle(ServerMessage.Unsupported(PROTOCOL_VERSION + 1)))
         assertEquals(SessionNext.WAIT_LONG, session.handle(ServerMessage.PairingRejected))
         assertTrue(engine.state.value.message.orEmpty().contains("declined"))
+    }
+
+    @Test
+    fun aPairedScreenIsNotPairedOverItsOwnersHead() = runTest {
+        val before = store.identity()
+        assertEquals(SessionNext.STAY, session.handle(ServerMessage.Paired("theirs", "them", "Their PC")))
+        assertEquals(SessionNext.STAY, session.handle(ServerMessage.PairingRejected))
+        assertEquals(before, store.identity())
+    }
+
+    @Test
+    fun anUnpairedScreenTakesNoCommands() = runTest {
+        store.saveIdentity(store.identity().released())
+        assertEquals(SessionNext.STAY, session.handle(ServerMessage.FactoryReset))
+        assertEquals(SessionNext.STAY, session.handle(ServerMessage.ManifestChanged("v1")))
+        assertEquals(null, store.manifest())
+    }
+
+    @Test
+    fun aNewTokenIsKeptOnlyOnceTheLinkIsEncrypted() = runTest {
+        val old = store.identity().token
+        session.handle(ServerMessage.NewToken("fresh"))
+        assertEquals(old, store.identity().token)
+        store.saveIdentity(store.identity().copy(secure = true))
+        assertEquals(SessionNext.STAY, session.handle(ServerMessage.NewToken("fresh")))
+        assertEquals("fresh", store.identity().token)
     }
 
     private companion object {

@@ -1,6 +1,5 @@
 package org.churchpresenter.signage.agent
 
-import io.ktor.client.HttpClient
 import io.ktor.client.plugins.websocket.webSocket
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
@@ -33,7 +32,7 @@ import java.util.concurrent.ConcurrentHashMap
  * lead alone, so the screen never swaps between two copies of the same setup.
  */
 internal class Followers(
-    private val client: HttpClient,
+    private val dialer: Dialer,
     private val locator: ServerLocator,
     private val session: PlayerSession,
     /** Held while a message is acted on, shared with the lead connection. */
@@ -82,8 +81,10 @@ internal class Followers(
      * not know this screen, or it is too old to say.
      */
     private suspend fun instanceAt(address: String, token: String): String? = try {
-        val response = client.get("http://$address/api/signage/instance") { bearerAuth(token) }
-        response.bodyAsText().trim().takeIf { response.status.isSuccess() && it.isNotEmpty() }
+        dialer.open(address).use { link ->
+            val response = link.client.get("${link.http}/api/signage/instance") { bearerAuth(token) }
+            response.bodyAsText().trim().takeIf { response.status.isSuccess() && it.isNotEmpty() }
+        }
     } catch (e: CancellationException) {
         currentCoroutineContext().ensureActive()
         Log.info("No answer from $address: ${e.message}")
@@ -100,8 +101,10 @@ internal class Followers(
     }
 
     private suspend fun follow(address: String, token: String, onReleased: suspend () -> Unit) {
+        var link: Link? = null
         try {
-            client.webSocket(urlString = "ws://$address/api/signage/ws", request = { bearerAuth(token) }) {
+            val open = dialer.open(address).also { link = it }
+            open.client.webSocket(urlString = "${open.ws}/api/signage/ws", request = { bearerAuth(token) }) {
                 Log.info("Also controlled by the ChurchPresenter at $address")
                 suspend fun tell(message: PlayerMessage) =
                     send(Frame.Text(SignageJson.encodeToString(PlayerMessage.serializer(), message)))
@@ -127,6 +130,8 @@ internal class Followers(
             Log.info("Connection to $address ended: ${e.message}")
         } catch (e: IllegalStateException) {
             Log.info("Connection to $address ended: ${e.message}")
+        } finally {
+            link?.close()
         }
     }
 

@@ -18,9 +18,11 @@ data class PlayerIdentity(
     val fixedAddress: String? = null,
     /** The last address ChurchPresenter answered on, tried first on the next start. */
     val lastAddress: String? = null,
+    /** True once it has connected over the encrypted link; from then on it uses no other. */
+    val secure: Boolean = false,
 ) {
     val isPaired: Boolean get() = token != null && ownerId != null
 
     fun released(): PlayerIdentity =
-        copy(token = null, ownerId = null, ownerName = null, ownerProtocol = null, lastAddress = null)
+        copy(token = null, ownerId = null, ownerName = null, ownerProtocol = null, lastAddress = null, secure = false)
 }

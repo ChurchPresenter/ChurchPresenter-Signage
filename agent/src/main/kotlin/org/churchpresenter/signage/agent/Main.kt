@@ -1,9 +1,6 @@
 package org.churchpresenter.signage.agent
 
 import io.ktor.client.HttpClient
-import io.ktor.client.engine.cio.CIO
-import io.ktor.client.plugins.HttpTimeout
-import io.ktor.client.plugins.websocket.WebSockets
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,10 +34,8 @@ fun main(args: Array<String>) {
     val kioskPrograms = findKioskPrograms(chromium)
     val cec: Cec = if (config.cec) CecCtl() else NoCec
     val engine = PlayerEngine(store, cec, web = chromium != null, interactive = kioskPrograms != null)
-    val client = HttpClient(CIO) {
-        install(WebSockets) { pingIntervalMillis = PING_MS }
-        install(HttpTimeout) { connectTimeoutMillis = CONNECT_TIMEOUT_MS }
-    }
+    val client = plainClient()
+    val dialer = Dialer(client, store)
     val web = chromium?.let { webParts(it, config, client, engine) }
     var address: String? = null
     val platform = AgentConfig.currentPlatform()
@@ -71,7 +66,7 @@ fun main(args: Array<String>) {
         fetch = { path, consume ->
             val token = store.identity().token ?: throw IOException("not paired")
             val at = session.updateSource ?: address ?: throw IOException("not connected")
-            HttpContentSource(client, "http://$at", token).download(path, consume)
+            dialer.download(at, token, path, consume)
         },
         report = { session.outgoing.trySend(it) },
         restart = {
@@ -89,7 +84,7 @@ fun main(args: Array<String>) {
             val token = store.identity().token
             val at = address
             if (token == null || at == null) SyncResult.Failed("not paired") else {
-                ManifestSync(store, HttpContentSource(client, "http://$at", token)).sync()
+                dialer.sync(at, store, token)
             }
         },
         previews = PreviewMaker(previewShot(kiosk, player), config.dataDir),
@@ -108,7 +103,7 @@ fun main(args: Array<String>) {
     runBlocking(Dispatchers.IO) {
         launch { engine.probeCec().also { Log.info("CEC: ${engine.cecState}") } }
         launch { engine.run() }
-        val connection = ServerConnection(client, store, MdnsServerLocator(), session) { address = it }
+        val connection = ServerConnection(client, store, MdnsServerLocator(), session, { address = it }, dialer)
         launch { connection.run() }
         launch { knocksFor(store, connection).run() }
         launch { player.run() }
@@ -261,8 +256,6 @@ private fun ipcPath(config: AgentConfig): Path {
     else Path(System.getProperty("java.io.tmpdir"), "churchpresenter-signage-mpv.sock")
 }
 
-private const val PING_MS = 15_000L
 private const val RESTART_GRACE_MS = 1_000L
 private const val HEALTHY_AFTER_MS = 120_000L
 private const val MAX_SOCKET_PATH = 100
-private const val CONNECT_TIMEOUT_MS = 5_000L

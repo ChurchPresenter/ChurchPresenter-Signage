@@ -123,92 +123,102 @@ class PlayerSession(
     var updateSource: String? = null
         private set
 
-    suspend fun handle(message: ServerMessage, from: String? = null): SessionNext = when (message) {
-        is ServerMessage.Unsupported -> {
-            Log.warn("ChurchPresenter speaks protocol ${message.serverProtocol}; this agent speaks $PROTOCOL_VERSION")
-            engine.setMessage(UNSUPPORTED_MESSAGE)
-            SessionNext.WAIT_LONG
-        }
-        is ServerMessage.PairingPending -> {
-            engine.setMessage(pairingMessage())
-            SessionNext.STAY
-        }
-        is ServerMessage.Paired -> {
-            store.saveIdentity(
-                store.identity().copy(
-                    token = message.token,
-                    ownerId = message.ownerId,
-                    ownerName = message.ownerName,
-                    ownerProtocol = PROTOCOL_VERSION,
-                ),
-            )
-            engine.setMessage(null)
-            SessionNext.RECONNECT
-        }
-        ServerMessage.PairingRejected -> {
-            engine.setMessage(REJECTED_MESSAGE)
-            SessionNext.WAIT_LONG
-        }
-        ServerMessage.Released, ServerMessage.FactoryReset -> {
-            release()
-            SessionNext.RECONNECT
-        }
-        is ServerMessage.ManifestChanged -> {
-            if (store.manifest()?.version != message.version) syncAndReload()
-            SessionNext.STAY
-        }
-        is ServerMessage.SetOverride -> {
-            store.saveOverride(message.override)
-            engine.reloadFromStore()
-            SessionNext.STAY
-        }
-        is ServerMessage.Identify -> {
-            engine.identify(message.seconds)
-            SessionNext.STAY
-        }
-        ServerMessage.Refresh -> {
-            engine.restartPlayer()
-            SessionNext.STAY
-        }
-        ServerMessage.Wipe -> {
-            Log.info("Wiping this screen's content at ChurchPresenter's request")
-            store.clearContent()
-            engine.reloadFromStore()
-            syncAndReload()
-            SessionNext.STAY
-        }
-        is ServerMessage.Power, is ServerMessage.Tv, ServerMessage.UpdateSystem -> {
-            machine(message)
-            SessionNext.STAY
-        }
-        is ServerMessage.PreviewRequest -> {
-            preview(message.maxWidth)
-            SessionNext.STAY
-        }
-        is ServerMessage.WebTest -> {
-            val test = webTest
-            // One at a time: a second request while one runs is answered by the first.
-            if (test != null && background != null && testing.compareAndSet(false, true)) {
-                Log.info("Testing web pages at ${message.fps.joinToString("/")} frames a second")
-                background.launch {
-                    try {
-                        outgoing.trySend(test.run(message))
-                    } finally {
-                        testing.set(false)
+    suspend fun handle(message: ServerMessage, from: String? = null): SessionNext =
+        if (expected(message, store.identity())) act(message, from) else ignore(message)
+
+    private suspend fun act(message: ServerMessage, from: String?): SessionNext {
+        return when (message) {
+            is ServerMessage.Unsupported -> {
+                Log.warn("ChurchPresenter speaks protocol ${message.serverProtocol}; this agent speaks " +
+                    "$PROTOCOL_VERSION")
+                engine.setMessage(UNSUPPORTED_MESSAGE)
+                SessionNext.WAIT_LONG
+            }
+            is ServerMessage.PairingPending -> {
+                engine.setMessage(pairingMessage())
+                SessionNext.STAY
+            }
+            is ServerMessage.Paired -> {
+                store.saveIdentity(
+                    store.identity().copy(
+                        token = message.token,
+                        ownerId = message.ownerId,
+                        ownerName = message.ownerName,
+                        ownerProtocol = PROTOCOL_VERSION,
+                    ),
+                )
+                engine.setMessage(null)
+                SessionNext.RECONNECT
+            }
+            ServerMessage.PairingRejected -> {
+                engine.setMessage(REJECTED_MESSAGE)
+                SessionNext.WAIT_LONG
+            }
+            is ServerMessage.NewToken -> {
+                store.saveIdentity(store.identity().copy(token = message.token))
+                SessionNext.STAY
+            }
+            ServerMessage.Released, ServerMessage.FactoryReset -> {
+                release()
+                SessionNext.RECONNECT
+            }
+            is ServerMessage.ManifestChanged -> {
+                if (store.manifest()?.version != message.version) syncAndReload()
+                SessionNext.STAY
+            }
+            is ServerMessage.SetOverride -> {
+                store.saveOverride(message.override)
+                engine.reloadFromStore()
+                SessionNext.STAY
+            }
+            is ServerMessage.Identify -> {
+                engine.identify(message.seconds)
+                SessionNext.STAY
+            }
+            ServerMessage.Refresh -> {
+                engine.restartPlayer()
+                SessionNext.STAY
+            }
+            ServerMessage.Wipe -> {
+                Log.info("Wiping this screen's content at ChurchPresenter's request")
+                store.clearContent()
+                engine.reloadFromStore()
+                syncAndReload()
+                SessionNext.STAY
+            }
+            is ServerMessage.Power, is ServerMessage.Tv, ServerMessage.UpdateSystem -> {
+                machine(message)
+                SessionNext.STAY
+            }
+            is ServerMessage.PreviewRequest -> {
+                preview(message.maxWidth)
+                SessionNext.STAY
+            }
+            is ServerMessage.WebTest -> {
+                val test = webTest
+                // One at a time: a second request while one runs is answered by the first.
+                if (test != null && background != null && testing.compareAndSet(false, true)) {
+                    Log.info("Testing web pages at ${message.fps.joinToString("/")} frames a second")
+                    background.launch {
+                        try {
+                            outgoing.trySend(test.run(message))
+                        } finally {
+                            testing.set(false)
+                        }
                     }
                 }
+                SessionNext.STAY
             }
-            SessionNext.STAY
-        }
-        is ServerMessage.UpdateAvailable -> {
-            updateSource = from
-            val run = updater
-            if (run == null || background == null) {
-                Log.info("Agent ${message.agentVersion} is available; this player does not update itself")
-            } else {
-                background.launch { run.install(message) }
+            is ServerMessage.UpdateAvailable -> {
+                updateSource = from
+                val run = updater
+                if (run == null || background == null) {
+                    Log.info("Agent ${message.agentVersion} is available; this player does not update itself")
+                } else {
+                    background.launch { run.install(message) }
+                }
+                SessionNext.STAY
             }
-            SessionNext.STAY
         }
     }
 
@@ -254,9 +264,6 @@ class PlayerSession(
             else -> Unit
         }
     }
-
-    /** The server refused the token: the screen was revoked while this player was away. */
-    fun onUnauthorized() = release()
 
     /** What the player reports about itself. */
     fun status(): PlayerMessage.Status {
@@ -309,7 +316,8 @@ class PlayerSession(
         }
     }
 
-    private fun release() {
+    /** Forgets the owner: asked to, or the server refused the token of a screen revoked while away. */
+    fun release() {
         Log.info("Released by ${store.identity().ownerName}; waiting to be paired again")
         serverAddress = null
         store.saveIdentity(store.identity().released())
@@ -328,4 +336,22 @@ class PlayerSession(
             "This screen needs a newer ChurchPresenter, or ChurchPresenter needs to update it"
         const val REJECTED_MESSAGE = "Pairing was declined in ChurchPresenter"
     }
+}
+
+/**
+ * Whether [message] makes sense for a screen that is [identity]. A paired one takes no word on pairing,
+ * so nobody can pair it over its owner's head; an unpaired one takes nothing else; and a new token is
+ * taken only by one on the encrypted link.
+ */
+private fun expected(message: ServerMessage, identity: PlayerIdentity): Boolean = when (message) {
+    is ServerMessage.Unsupported -> true
+    is ServerMessage.PairingPending, is ServerMessage.Paired, ServerMessage.PairingRejected -> !identity.isPaired
+    is ServerMessage.NewToken -> identity.isPaired && identity.secure
+    else -> identity.isPaired
+}
+
+/** Says [message] was left alone, and keeps the connection. */
+private fun ignore(message: ServerMessage): SessionNext {
+    Log.warn("Ignoring ${message::class.simpleName}, which this screen does not take now")
+    return SessionNext.STAY
 }
