@@ -1,3 +1,5 @@
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
+import org.gradle.api.tasks.testing.logging.TestLogEvent
 import java.util.Calendar
 
 plugins {
@@ -25,4 +27,15 @@ val signageVersion: String = providers.gradleProperty("signageVersion").orNull?.
 subprojects {
     group = "org.churchpresenter.signage"
     version = signageVersion
+
+    // A test that hangs fails by name, with the stack it was stuck in, instead of running out the CI job's
+    // clock and saying nothing. In a thread of its own, since a blocked read ignores an interrupt.
+    tasks.withType<Test>().configureEach {
+        systemProperty("junit.jupiter.execution.timeout.testable.method.default", "60 s")
+        systemProperty("junit.jupiter.execution.timeout.thread.mode.default", "SEPARATE_THREAD")
+        testLogging {
+            events(TestLogEvent.FAILED)
+            exceptionFormat = TestExceptionFormat.FULL
+        }
+    }
 }
