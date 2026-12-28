@@ -132,6 +132,8 @@ class UpdaterTest {
         assertTrue("0.2.0, not 0.3.0" in reports.single().message.orEmpty())
         updater().install(offer(release = index(version = "0.1.0"), version = "0.1.0"))
         assertTrue("already installed" in reports.last().message.orEmpty())
+        updater().install(offer(release = index(version = "0.0.9"), version = "0.0.9"))
+        assertTrue("older" in reports.last().message.orEmpty(), "signed, but from before the one running")
     }
 
     @Test

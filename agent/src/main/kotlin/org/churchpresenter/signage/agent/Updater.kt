@@ -8,6 +8,7 @@ import org.churchpresenter.signage.core.PlayerMessage
 import org.churchpresenter.signage.core.ReleaseSigning
 import org.churchpresenter.signage.core.ServerMessage
 import org.churchpresenter.signage.core.UpdateState
+import org.churchpresenter.signage.core.compareVersions
 import org.churchpresenter.signage.core.supportsProtocol
 import java.io.IOException
 import java.io.InputStream
@@ -131,6 +132,8 @@ class Updater(
             !supportsProtocol(release.protocolMin, release.protocolMax) ->
                 "the release speaks a protocol this player cannot"
             update.agentVersion == app.currentVersion() -> "this version is already installed"
+            compareVersions(update.agentVersion, app.currentVersion() ?: AGENT_VERSION) < 0 ->
+                "it is older than the one installed"
             else -> null
         }
     }

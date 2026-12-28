@@ -39,6 +39,7 @@ class ServerConnection(
     private val locator: ServerLocator,
     private val session: PlayerSession,
     private val onAddress: (String) -> Unit = {},
+    private val dialer: Dialer = Dialer(client, store),
 ) {
     /** The address a [Nudge][org.churchpresenter.signage.core.Nudge] came from, tried first next time. */
     @Volatile
@@ -51,7 +52,7 @@ class ServerConnection(
     /** One message is acted on at a time, whichever ChurchPresenter sent it. */
     private val handling = Mutex()
 
-    private val followers = Followers(client, locator, session, handling, ::awaitKnock)
+    private val followers = Followers(dialer, locator, session, handling, ::awaitKnock)
 
     /**
      * This screen's owner knocked from [address], or, while unpaired, a ChurchPresenter asked this
@@ -156,8 +157,9 @@ class ServerConnection(
         invites.tryReceive()
         val switched = AtomicBoolean(false)
         val released = AtomicBoolean(false)
+        val link = dialer.open(address)
         try {
-            client.webSocket(urlString = "ws://$address/api/signage/ws", request = { token?.let(::bearerAuth) }) {
+            link.client.webSocket(urlString = "${link.ws}/api/signage/ws", request = { token?.let(::bearerAuth) }) {
                 store.saveIdentity(store.identity().copy(lastAddress = address))
                 session.serverAddress = address
                 onAddress(address)
@@ -210,11 +212,14 @@ class ServerConnection(
             }
         } catch (e: WebSocketException) {
             if (token != null && HttpStatusCode.Unauthorized.value.toString() in e.message.orEmpty()) {
-                if (!trusted) throw IOException("a ChurchPresenter that does not know this screen", e)
-                session.onUnauthorized()
+                // An encrypted link was proven to know this screen, wherever its address came from.
+                if (!trusted && !link.secure) throw IOException("a ChurchPresenter that does not know this screen", e)
+                session.release()
                 return SessionNext.RECONNECT
             }
             throw IOException(e.message, e)
+        } finally {
+            link.close()
         }
         return next
     }

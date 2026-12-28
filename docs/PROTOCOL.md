@@ -22,12 +22,32 @@ back. Only an unpaired player whose id it names acts on it. If it is waiting for
 ChurchPresenter, it leaves that one and connects to the sender, where pairing still needs approval with
 its code. A paired player ignores it, and an older player drops it as another owner's knock.
 
+## The encrypted link
+Discovery, knocks and `--address` name ChurchPresenter's plain port. There `GET
+/api/signage/secure-port` answers, as text, the port its signage routes are on over TLS; a
+ChurchPresenter from before it answers 404. A player uses that port for everything below, over
+`https://` and `wss://`. The certificate is ChurchPresenter's own, signed by nobody.
+
+A paired player trusts it only after `POST /api/signage/prove`, sent without its token:
+`{"playerId": …, "nonce": …}` is answered `{"proofs": […]}`, one `serverProof` (`:core`) for each
+token hash kept for that player: HMAC-SHA256 keyed with the SHA-256 of the token, over the player id,
+the nonce and the SHA-256 of the certificate. A player sends its token only over a connection showing
+that certificate, so a proof passed on from the real ChurchPresenter does not fit. An unpaired player
+has no token to protect and takes the first certificate; pairing still needs approval.
+
+After its first proven connection a player never uses the plain port again. ChurchPresenter then
+refuses that screen's token there with `403` (never `401`, which unpairs). The token of a screen
+paired before the encrypted link has crossed the network in clear, so on that first connection
+ChurchPresenter sends `new_token` and closes; it accepts the old one until the new one is used.
+
 ## Endpoints (ChurchPresenter's companion server)
 All answer `403 "dev mode only"` when dev mode is off. All but the WebSocket's pairing need
 `Authorization: Bearer <token>`.
 
 | Route | What |
 |---|---|
+| `GET /api/signage/secure-port` | The port of the encrypted link, on the plain port |
+| `POST /api/signage/prove` | Over the encrypted link: shows ChurchPresenter knows a screen |
 | `GET /api/signage/ws` (WebSocket) | The control channel, below |
 | `GET /api/signage/instance` | Which ChurchPresenter this is, as plain text: a random id it keeps while signage runs. See "Several ChurchPresenters" |
 | `GET /api/signage/manifest` | This player's `Manifest`; its version in the `ETag` header |
@@ -48,6 +68,7 @@ The player's first message is `hello`. Then:
 | server | `pairing_pending` | waiting for approval in the Signage tab |
 | server | `paired` | token, owner id and name; the player reconnects with the token |
 | server | `pairing_rejected` | |
+| server | `new_token` | over the encrypted link: a `token` replacing the screen's; the connection then closes |
 | server | `released` | the owner released or revoked it; it forgets the owner and waits for pairing |
 | server | `manifest_changed` | a newer manifest is waiting |
 | server | `override` | a manual switch, or `null` to release it |
@@ -67,6 +88,9 @@ players that list them,
 and a `stream` or `web` item only to a player that lists that kind. Both sides ignore message
 types they do not know.
 
+A player takes `pairing_pending`, `paired` and `pairing_rejected` only while unpaired, and anything
+else but `unsupported` only while paired.
+
 ## Updates
 Every release publishes `signage-release.json` (version, protocol range, and per platform the
 bundle's name, size and SHA-256; fixture `fixtures/signage-release-v1.json`) and
@@ -79,7 +103,8 @@ repo secret `SIGNAGE_SIGNING_KEY`. Both ChurchPresenter and the player carry the
   `/api/signage/agent/{platform}`, and sends `update_available` with the index text exactly as
   published and its signature.
 - The player checks the signature with its own key, that the index names the offered version and
-  its platform and speaks its protocol, and that the download hashes to the index's entry. Then it
+  its platform and speaks its protocol, that it is not older than the running version, and that the
+  download hashes to the index's entry. Then it
   unpacks it beside the running version, switches, and restarts; a version that does not become
   healthy within three starts is rolled back, and the player says so with `update_progress`.
 
